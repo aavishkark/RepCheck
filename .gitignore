@@ -1,0 +1,33 @@
+# Environment & secrets
+.env
+*.env.local
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+*.egg-info/
+
+# Node / Frontend
+node_modules/
+frontend/dist/
+.vite/
+
+# Runtime uploads, caches & auto-downloaded pose weights
+backend/data/
+backend/models/
+*.tmp
+
+# Downloaded heavy media
+samples/*.mp4
+samples/*.mov
+samples/*.webm
+samples/*.mkv
+!samples/.gitkeep
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
