@@ -1,0 +1,10 @@
+fastapi==0.115.6
+uvicorn[standard]==0.34.0
+python-multipart==0.0.20
+python-dotenv==1.0.1
+pydantic==2.10.4
+openai==1.59.6
+numpy>=2.0.0,<3.0.0
+opencv-contrib-python>=4.10.0
+mediapipe>=1.0.0
+yt-dlp>=2025.1.0
