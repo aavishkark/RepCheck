@@ -1,0 +1,906 @@
+import { useEffect, useMemo, useRef, useState } from 'react'
+import {
+  AlertTriangle,
+  ArrowRight,
+  ChevronLeft,
+  ChevronRight,
+  Check,
+  CheckCircle2,
+  Minus,
+  Play,
+  RefreshCw,
+  Target,
+  Upload,
+} from 'lucide-react'
+import { SkillEditor } from './components/SkillEditor'
+import { VideoOverlayPlayer } from './components/VideoOverlayPlayer'
+import type {
+  Finding,
+  HealthInfo,
+  JobResult,
+  JobStatus,
+  SampleItem,
+  SkillPayload,
+} from './types'
+
+const STAGES = [
+  { key: 'validating', label: 'Checking video format and length' },
+  { key: 'preparing', label: 'Preparing video playback' },
+  { key: 'tracking_pose', label: 'Tracking body landmarks' },
+  { key: 'tracking_bar', label: 'Tracking barbell path' },
+  { key: 'measuring', label: 'Finding repetitions and angles' },
+  { key: 'assessing', label: 'Assessing against the rulebook' },
+]
+
+function verdictLabel(v: string): string {
+  if (v === 'meets_standard') return 'Meets standard'
+  if (v === 'does_not_meet_standard') return 'Does not meet'
+  if (v === 'removed_or_inactive') return 'Inactive'
+  return 'Cannot assess'
+}
+
+function shortRef(src: string): string {
+  if (!src) return ''
+  const parts = src.split(';').map((s) => s.trim())
+  const first = parts[0].replace(/\s*\([^)]*\)/g, '').trim()
+  return parts.length > 1 ? `${first} +${parts.length - 1}` : first
+}
+
+function findingKey(f: Finding): string {
+  return `${f.rep_number ?? 'set'}::${f.criterion_id}`
+}
+
+export default function App() {
+  const [tab, setTab] = useState<'analyze' | 'skill'>('analyze')
+  const [health, setHealth] = useState<HealthInfo | null>(null)
+  const [skill, setSkill] = useState<SkillPayload | null>(null)
+  const [samples, setSamples] = useState<SampleItem[]>([])
+
+  const [dragging, setDragging] = useState(false)
+  const [uploading, setUploading] = useState(false)
+  const [uploadError, setUploadError] = useState<string | null>(null)
+  const [jobStatus, setJobStatus] = useState<JobStatus | null>(null)
+  const [result, setResult] = useState<JobResult | null>(null)
+
+  const [viewMode, setViewMode] = useState<'matrix' | 'rep' | 'limits'>('matrix')
+  const [selectedRep, setSelectedRep] = useState<number>(1)
+  const [selectedKey, setSelectedKey] = useState<string | null>(null)
+  const [seekTarget, setSeekTarget] = useState<{ frameIndex: number; nonce: number } | null>(null)
+
+  const [busyAction, setBusyAction] = useState(false)
+  const [toast, setToast] = useState<string | null>(null)
+  const fileInputRef = useRef<HTMLInputElement | null>(null)
+
+  const showToast = (msg: string) => {
+    setToast(msg)
+    setTimeout(() => setToast(null), 3500)
+  }
+
+  const refreshMeta = async () => {
+    try {
+      const [h, s, sm] = await Promise.all([
+        fetch('/api/health').then((r) => r.json()),
+        fetch('/api/skill').then((r) => r.json()),
+        fetch('/api/samples').then((r) => r.json()),
+      ])
+      setHealth(h)
+      setSkill(s)
+      setSamples(sm.samples || [])
+    } catch {
+      // backend starting
+    }
+  }
+
+  useEffect(() => {
+    refreshMeta()
+  }, [])
+
+  // Auto-select the first issue needing attention whenever a new result arrives
+  const autoSelectDefault = (data: JobResult) => {
+    const repItems = (data.report.findings || []).filter((f) => f.rep_number !== null)
+    const firstFail = repItems.find((f) => f.verdict === 'does_not_meet_standard')
+    const pick = firstFail || repItems[0] || (data.report.findings || [])[0] || null
+    if (pick) {
+      setSelectedKey(findingKey(pick))
+      if (pick.rep_number !== null) setSelectedRep(pick.rep_number)
+      if (pick.frame_index !== null) {
+        setSeekTarget({ frameIndex: pick.frame_index, nonce: Date.now() })
+      }
+    } else {
+      setSelectedKey(null)
+    }
+    setViewMode(repItems.length > 0 ? 'matrix' : 'limits')
+  }
+
+  useEffect(() => {
+    if (!jobStatus || jobStatus.status === 'completed' || jobStatus.status === 'failed') return
+    const timer = setInterval(async () => {
+      try {
+        const res = await fetch(`/api/jobs/${jobStatus.job_id}/status`)
+        const st: JobStatus = await res.json()
+        setJobStatus(st)
+        if (st.status === 'completed') {
+          const full: JobResult = await fetch(`/api/jobs/${st.job_id}`).then((r) => r.json())
+          setResult(full)
+          autoSelectDefault(full)
+        }
+      } catch {
+        // retry
+      }
+    }, 650)
+    return () => clearInterval(timer)
+  }, [jobStatus])
+
+  const startUpload = async (file: File) => {
+    setUploadError(null)
+    setResult(null)
+    setUploading(true)
+    try {
+      const fd = new FormData()
+      fd.append('file', file)
+      const res = await fetch('/api/analyze', { method: 'POST', body: fd })
+      const data = await res.json()
+      if (!res.ok) throw new Error(data.detail || 'Upload failed.')
+      setJobStatus({
+        job_id: data.job_id,
+        status: 'queued',
+        stage: 'queued',
+        message: 'Upload complete. Starting analysis…',
+        error: null,
+      })
+    } catch (err) {
+      setUploadError(err instanceof Error ? err.message : 'Upload failed.')
+    } finally {
+      setUploading(false)
+    }
+  }
+
+  const startSample = async (filename: string) => {
+    setUploadError(null)
+    setResult(null)
+    try {
+      const res = await fetch(`/api/analyze-sample/${encodeURIComponent(filename)}`, {
+        method: 'POST',
+      })
+      const data = await res.json()
+      if (!res.ok) throw new Error(data.detail || 'Could not start sample.')
+      setJobStatus({
+        job_id: data.job_id,
+        status: 'queued',
+        stage: 'queued',
+        message: 'Starting analysis…',
+        error: null,
+      })
+    } catch (err) {
+      setUploadError(err instanceof Error ? err.message : 'Could not run sample.')
+    }
+  }
+
+  const handleSaveSkill = async (rawMarkdown: string, reassess: boolean) => {
+    setBusyAction(true)
+    try {
+      const res = await fetch('/api/skill', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ raw_markdown: rawMarkdown }),
+      })
+      const data = await res.json()
+      if (!res.ok) throw new Error(data.detail || 'Could not save rulebook.')
+      await refreshMeta()
+      if (reassess && result) {
+        const rr = await fetch(`/api/jobs/${result.job_id}/reassess`, { method: 'POST' })
+        if (!rr.ok) throw new Error('Re-assessment failed.')
+        const updated: JobResult = await rr.json()
+        setResult(updated)
+        setTab('analyze')
+        autoSelectDefault(updated)
+        showToast(`Updated — ${updated.rulebook_diff.length} finding(s) changed.`)
+      } else {
+        showToast('Rulebook saved.')
+      }
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Error saving rulebook.')
+    } finally {
+      setBusyAction(false)
+    }
+  }
+
+  const handleResetSkill = async () => {
+    setBusyAction(true)
+    try {
+      await fetch('/api/skill/reset', { method: 'POST' })
+      await refreshMeta()
+      showToast('Restored default rulebook.')
+    } finally {
+      setBusyAction(false)
+    }
+  }
+
+  const handleReassessCurrent = async () => {
+    if (!result) return
+    setBusyAction(true)
+    try {
+      const res = await fetch(`/api/jobs/${result.job_id}/reassess`, { method: 'POST' })
+      if (!res.ok) throw new Error('Re-assess failed.')
+      const updated: JobResult = await res.json()
+      setResult(updated)
+      await refreshMeta()
+      showToast(`Re-assessed (${updated.rulebook_diff.length} change(s)).`)
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Re-assess failed.')
+    } finally {
+      setBusyAction(false)
+    }
+  }
+
+  const handleCalibrateBar = async (x: number, y: number, frameIndex: number) => {
+    if (!result) return
+    setBusyAction(true)
+    try {
+      const res = await fetch(`/api/jobs/${result.job_id}/retrack-bar`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ x, y, frame_index: frameIndex }),
+      })
+      if (!res.ok) throw new Error('Bar update failed.')
+      const updated: JobResult = await res.json()
+      setResult(updated)
+      showToast('Bar position updated.')
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Bar calibration failed.')
+    } finally {
+      setBusyAction(false)
+    }
+  }
+
+  const findings: Finding[] = result?.report.findings || []
+  const repNumbers = useMemo(() => (result?.analysis.reps || []).map((r) => r.rep_number), [result])
+  const repFindings = useMemo(() => findings.filter((f) => f.rep_number !== null), [findings])
+  const setFindings = useMemo(() => findings.filter((f) => f.rep_number === null), [findings])
+
+  // Group rep findings into clean Criterion x Rep matrix rows
+  const matrixRows = useMemo(() => {
+    const order: string[] = []
+    const byId = new Map<string, { id: string; name: string; cells: Record<number, Finding> }>()
+    for (const f of repFindings) {
+      let row = byId.get(f.criterion_id)
+      if (!row) {
+        row = { id: f.criterion_id, name: f.criterion_name, cells: {} }
+        byId.set(f.criterion_id, row)
+        order.push(f.criterion_id)
+      }
+      if (f.rep_number !== null) row.cells[f.rep_number] = f
+    }
+    return order.map((id) => {
+      const row = byId.get(id)!
+      const vals = Object.values(row.cells)
+      const passCount = vals.filter((x) => x.verdict === 'meets_standard').length
+      const assessableCount = vals.filter((x) => x.verdict !== 'cannot_assess').length
+      return { ...row, passCount, assessableCount, total: vals.length }
+    })
+  }, [repFindings])
+
+  const activeFinding: Finding | null = useMemo(() => {
+    if (!findings.length) return null
+    return findings.find((f) => findingKey(f) === selectedKey) || repFindings[0] || findings[0]
+  }, [findings, repFindings, selectedKey])
+
+  const activeIndex = useMemo(
+    () => (activeFinding ? repFindings.findIndex((f) => findingKey(f) === findingKey(activeFinding)) : -1),
+    [activeFinding, repFindings]
+  )
+
+  const selectFinding = (f: Finding) => {
+    setSelectedKey(findingKey(f))
+    if (f.rep_number !== null) setSelectedRep(f.rep_number)
+    if (f.frame_index !== null) {
+      setSeekTarget({ frameIndex: f.frame_index, nonce: Date.now() })
+    }
+  }
+
+  const stepFinding = (delta: number) => {
+    if (!repFindings.length) return
+    const nextIdx = activeIndex < 0 ? 0 : (activeIndex + delta + repFindings.length) % repFindings.length
+    selectFinding(repFindings[nextIdx])
+  }
+
+  // Left / Right keyboard navigation through rep findings
+  useEffect(() => {
+    if (!result || tab !== 'analyze') return
+    const onKey = (e: KeyboardEvent) => {
+      if (e.target instanceof HTMLTextAreaElement || e.target instanceof HTMLInputElement) return
+      if (e.key === 'ArrowRight') stepFinding(1)
+      if (e.key === 'ArrowLeft') stepFinding(-1)
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  })
+
+  const counts = useMemo(
+    () =>
+      findings.reduce(
+        (acc, f) => {
+          if (f.verdict === 'meets_standard') acc.meets++
+          else if (f.verdict === 'does_not_meet_standard') acc.fails++
+          else acc.unknown++
+          return acc
+        },
+        { meets: 0, fails: 0, unknown: 0 }
+      ),
+    [findings]
+  )
+
+  const currentRepList = useMemo(
+    () => repFindings.filter((f) => f.rep_number === selectedRep),
+    [repFindings, selectedRep]
+  )
+
+  const stageKey = jobStatus?.stage === 'vision_check' ? 'measuring' : jobStatus?.stage
+  const activeStageIdx = stageKey ? STAGES.findIndex((s) => s.key === stageKey) : -1
+  const commonSample = samples.find((s) => s.filename.includes('common')) || samples[0]
+
+  return (
+    <div>
+      <header className="topbar">
+        <div className="topbar-inner">
+          <div className="brand" onClick={() => setTab('analyze')}>
+            <div className="brand-mark">
+              <Target size={15} strokeWidth={2.4} />
+            </div>
+            <span>RepCheck</span>
+          </div>
+          <nav className="segmented">
+            <button
+              className={`seg-btn ${tab === 'analyze' ? 'active' : ''}`}
+              onClick={() => setTab('analyze')}
+            >
+              Analyze
+            </button>
+            <button
+              className={`seg-btn ${tab === 'skill' ? 'active' : ''}`}
+              onClick={() => setTab('skill')}
+            >
+              Rulebook
+            </button>
+          </nav>
+        </div>
+      </header>
+
+      {toast && <div className="toast">{toast}</div>}
+
+      <main className="container">
+        {tab === 'skill' ? (
+          <SkillEditor
+            skill={skill}
+            hasActiveJob={Boolean(result)}
+            onSaveSkill={handleSaveSkill}
+            onResetSkill={handleResetSkill}
+            busy={busyAction}
+          />
+        ) : result ? (
+          /* -------------------- RESULTS (Single-Screen Matrix + Inspector) -------------------- */
+          <div>
+            {health && !health.groq_configured && (
+              <div className="notice">
+                <AlertTriangle size={14} style={{ flexShrink: 0, marginTop: 2 }} />
+                <span>
+                  Running in fallback mode (<code className="mono">GROQ_API_KEY</code> not set in{' '}
+                  <code className="mono">.env</code>).
+                </span>
+              </div>
+            )}
+
+            <section className="card summary-strip">
+              <div className="summary-main">
+                <div className="summary-headline">
+                  <h2>
+                    {repNumbers.length} rep{repNumbers.length === 1 ? '' : 's'} analyzed
+                  </h2>
+                  <span className="summary-meta">
+                    {counts.meets} meets · {counts.fails} needs work · {counts.unknown} can&apos;t
+                    assess · video quality: {result.analysis.video_usability}
+                  </span>
+                </div>
+                <p>{result.report.overall_summary}</p>
+                {result.report.top_priority_cue && (
+                  <div className="summary-next">
+                    <strong>Next step:</strong> {result.report.top_priority_cue}
+                  </div>
+                )}
+              </div>
+              <div className="summary-actions">
+                <button
+                  className="btn btn-sm"
+                  disabled={busyAction}
+                  onClick={handleReassessCurrent}
+                >
+                  <RefreshCw size={12} /> Re-assess
+                </button>
+                <button
+                  className="btn btn-sm"
+                  onClick={() => {
+                    setResult(null)
+                    setJobStatus(null)
+                    setSelectedKey(null)
+                  }}
+                >
+                  <Upload size={12} /> New video
+                </button>
+              </div>
+            </section>
+
+            {(result.analysis.style_warning || result.report.style_context_note) && (
+              <div className="notice">
+                <AlertTriangle size={14} style={{ flexShrink: 0, marginTop: 2 }} />
+                <span>{result.report.style_context_note || result.analysis.style_warning}</span>
+              </div>
+            )}
+
+            {result.analysis.usability_issues.length > 0 && (
+              <div className="notice">
+                <AlertTriangle size={14} style={{ flexShrink: 0, marginTop: 2 }} />
+                <span>{result.analysis.usability_issues.join(' ')}</span>
+              </div>
+            )}
+
+            {result.rulebook_diff && result.rulebook_diff.length > 0 && (
+              <div className="notice">
+                <div>
+                  <strong>Rulebook edit changed {result.rulebook_diff.length} finding(s):</strong>
+                  <div className="diff-list">
+                    {result.rulebook_diff.map((d, i) => (
+                      <div key={i} className="diff-row">
+                        <span>
+                          {d.rep_number ? `Rep ${d.rep_number}` : 'Set'} · {d.criterion_name}
+                        </span>
+                        <span>{verdictLabel(d.before_verdict)}</span>
+                        <ArrowRight size={11} />
+                        <strong>{verdictLabel(d.after_verdict)}</strong>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            )}
+
+            <div className="workspace">
+              <div className="video-col">
+                <VideoOverlayPlayer
+                  result={result}
+                  focusCriterion={activeFinding?.criterion_id || null}
+                  seekTarget={seekTarget}
+                  onCalibrateBar={handleCalibrateBar}
+                  calibratingBusy={busyAction}
+                />
+              </div>
+
+              <div className="review-col">
+                {/* View mode switcher */}
+                <div className="review-toolbar">
+                  <div className="segmented">
+                    <button
+                      className={`seg-btn ${viewMode === 'matrix' ? 'active' : ''}`}
+                      onClick={() => setViewMode('matrix')}
+                    >
+                      Overview
+                    </button>
+                    <button
+                      className={`seg-btn ${viewMode === 'rep' ? 'active' : ''}`}
+                      onClick={() => setViewMode('rep')}
+                    >
+                      By rep
+                    </button>
+                    <button
+                      className={`seg-btn ${viewMode === 'limits' ? 'active' : ''}`}
+                      onClick={() => setViewMode('limits')}
+                    >
+                      Side-view limits ({setFindings.length})
+                    </button>
+                  </div>
+
+                  {viewMode !== 'limits' && (
+                    <div className="tiny-legend">
+                      <span className="legend-item">
+                        <span className="sdot meets_standard" /> Meets
+                      </span>
+                      <span className="legend-item">
+                        <span className="sdot does_not_meet_standard" /> Fix
+                      </span>
+                      <span className="legend-item">
+                        <span className="sdot cannot_assess" /> Unclear
+                      </span>
+                    </div>
+                  )}
+                </div>
+
+                {/* OVERVIEW: Compact Criterion x Rep Matrix */}
+                {viewMode === 'matrix' && matrixRows.length > 0 && (
+                  <div className="card matrix-card">
+                    <table className="matrix-table">
+                      <thead>
+                        <tr>
+                          <th>Check</th>
+                          {repNumbers.map((rn) => (
+                            <th key={rn} className="rep-col">
+                              R{rn}
+                            </th>
+                          ))}
+                          <th style={{ textAlign: 'right' }}>Score</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {matrixRows.map((row) => {
+                          const rowActive = activeFinding?.criterion_id === row.id
+                          return (
+                            <tr key={row.id} className={rowActive ? 'row-selected' : ''}>
+                              <td>
+                                <button
+                                  className="crit-name-btn"
+                                  onClick={() => {
+                                    const first = Object.values(row.cells)[0]
+                                    if (first) selectFinding(first)
+                                  }}
+                                >
+                                  {row.name}
+                                </button>
+                              </td>
+                              {repNumbers.map((rn) => {
+                                const cell = row.cells[rn]
+                                if (!cell) {
+                                  return (
+                                    <td key={rn} className="rep-col">
+                                      —
+                                    </td>
+                                  )
+                                }
+                                const sel = activeFinding && findingKey(activeFinding) === findingKey(cell)
+                                return (
+                                  <td key={rn} className="rep-col">
+                                    <button
+                                      className={`cell-btn ${sel ? 'selected' : ''}`}
+                                      title={`Rep ${rn} · ${row.name}: ${verdictLabel(cell.verdict)}`}
+                                      onClick={() => selectFinding(cell)}
+                                    >
+                                      <span className={`sdot ${cell.verdict}`} />
+                                    </button>
+                                  </td>
+                                )
+                              })}
+                              <td className="score-text mono">
+                                {row.assessableCount > 0
+                                  ? `${row.passCount}/${row.assessableCount}`
+                                  : 'N/A'}
+                              </td>
+                            </tr>
+                          )
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+
+                {/* BY REP: Compact single-line list for ONE rep */}
+                {viewMode === 'rep' && (
+                  <div>
+                    <div className="rep-picker">
+                      {repNumbers.map((rn) => (
+                        <button
+                          key={rn}
+                          className={`btn btn-sm ${selectedRep === rn ? 'btn-primary' : ''}`}
+                          onClick={() => {
+                            setSelectedRep(rn)
+                            const first = repFindings.find((f) => f.rep_number === rn)
+                            if (first) selectFinding(first)
+                          }}
+                        >
+                          Rep {rn}
+                        </button>
+                      ))}
+                    </div>
+                    <div className="card row-list">
+                      {currentRepList.map((f) => {
+                        const sel = activeFinding && findingKey(activeFinding) === findingKey(f)
+                        return (
+                          <button
+                            key={findingKey(f)}
+                            className={`list-row ${sel ? 'selected' : ''}`}
+                            onClick={() => selectFinding(f)}
+                          >
+                            <span className="list-row-left">
+                              <span className={`sdot ${f.verdict}`} />
+                              <span style={{ fontWeight: 550 }}>{f.criterion_name}</span>
+                            </span>
+                            <span className="list-row-right">
+                              <span>{verdictLabel(f.verdict)}</span>
+                              <ChevronRight size={13} />
+                            </span>
+                          </button>
+                        )
+                      })}
+                    </div>
+                  </div>
+                )}
+
+                {/* SIDE-VIEW LIMITS */}
+                {viewMode === 'limits' && (
+                  <div className="card">
+                    {setFindings.length === 0 ? (
+                      <div style={{ padding: 18, color: 'var(--ink-muted)', fontSize: 13 }}>
+                        No set-level blind spots reported.
+                      </div>
+                    ) : (
+                      setFindings.map((f) => (
+                        <div key={f.criterion_id} className="limits-row">
+                          <div style={{ display: 'flex', justifyContent: 'space-between', gap: 10 }}>
+                            <strong>{f.criterion_name}</strong>
+                            <span className="mono" style={{ fontSize: 11.5, color: 'var(--ink-muted)' }}>
+                              {shortRef(f.source_ref)}
+                            </span>
+                          </div>
+                          <p>{f.explanation}</p>
+                        </div>
+                      ))
+                    )}
+                  </div>
+                )}
+
+                {/* SINGLE FOCUSED INSPECTOR (zero scroll fatigue!) */}
+                {viewMode !== 'limits' && activeFinding && (
+                  <article className="card inspector">
+                    <div className="inspector-head">
+                      <div>
+                        <div className="inspector-title">
+                          <span>
+                            {activeFinding.rep_number !== null
+                              ? `Rep ${activeFinding.rep_number} · `
+                              : ''}
+                            {activeFinding.criterion_name}
+                          </span>
+                        </div>
+                        <div className="inspector-sub">
+                          <span className="mono" title={activeFinding.source_ref}>
+                            {shortRef(activeFinding.source_ref)}
+                          </span>
+                          {activeFinding.frame_index !== null &&
+                            activeFinding.timestamp_sec !== null && (
+                              <button
+                                className="link-btn mono"
+                                onClick={() =>
+                                  setSeekTarget({
+                                    frameIndex: activeFinding.frame_index!,
+                                    nonce: Date.now(),
+                                  })
+                                }
+                              >
+                                {activeFinding.timestamp_sec.toFixed(2)}s · F
+                                {activeFinding.frame_index}
+                              </button>
+                            )}
+                        </div>
+                      </div>
+                      <span className={`status-inline ${activeFinding.verdict}`}>
+                        <span className={`sdot ${activeFinding.verdict}`} />
+                        {verdictLabel(activeFinding.verdict)}
+                      </span>
+                    </div>
+
+                    {activeFinding.measurement && (
+                      <div className="inspector-metric">
+                        <span style={{ color: 'var(--ink-muted)' }}>Measurement</span>
+                        <span className="mono" style={{ color: 'var(--ink)' }}>
+                          {activeFinding.measurement}
+                        </span>
+                      </div>
+                    )}
+
+                    <div className="inspector-body">
+                      <div>{activeFinding.explanation}</div>
+                      {activeFinding.actionable_feedback && (
+                        <div>
+                          <strong>Feedback:</strong> {activeFinding.actionable_feedback}
+                        </div>
+                      )}
+                      {activeFinding.uncertainty && (
+                        <div className="inspector-caveat">
+                          <strong>Note:</strong> {activeFinding.uncertainty}
+                        </div>
+                      )}
+                    </div>
+
+                    {repFindings.length > 1 && (
+                      <div className="inspector-nav">
+                        <button className="btn btn-sm btn-ghost" onClick={() => stepFinding(-1)}>
+                          <ChevronLeft size={14} /> Prev
+                        </button>
+                        <span className="mono" style={{ fontSize: 11.5, color: 'var(--ink-muted)' }}>
+                          {activeIndex >= 0 ? activeIndex + 1 : 1} / {repFindings.length}
+                        </span>
+                        <button className="btn btn-sm btn-ghost" onClick={() => stepFinding(1)}>
+                          Next <ChevronRight size={14} />
+                        </button>
+                      </div>
+                    )}
+                  </article>
+                )}
+              </div>
+            </div>
+          </div>
+        ) : jobStatus && jobStatus.status !== 'completed' ? (
+          /* -------------------- PROCESSING -------------------- */
+          <section className="card processing-card">
+            <h2>{jobStatus.status === 'failed' ? 'Analysis failed' : 'Analyzing video…'}</h2>
+            <p style={{ margin: 0, color: 'var(--ink-secondary)', fontSize: 13 }}>
+              {jobStatus.message}
+            </p>
+            {jobStatus.status !== 'failed' && (
+              <div className="progress-track">
+                <div
+                  className="progress-fill"
+                  style={{
+                    width: `${Math.max(8, Math.round(((activeStageIdx + 0.5) / STAGES.length) * 100))}%`,
+                  }}
+                />
+              </div>
+            )}
+            <div className="stage-list">
+              {STAGES.map((st, idx) => {
+                const isDone =
+                  jobStatus.status === 'completed' ||
+                  (activeStageIdx > idx && jobStatus.status !== 'failed')
+                const isActive = st.key === stageKey && jobStatus.status !== 'failed'
+                return (
+                  <div
+                    key={st.key}
+                    className={`stage-row ${isDone ? 'done' : ''} ${isActive ? 'active' : ''}`}
+                  >
+                    {isDone ? (
+                      <CheckCircle2 size={14} />
+                    ) : isActive ? (
+                      <span className="spinner" />
+                    ) : (
+                      <span style={{ width: 14, textAlign: 'center', fontSize: 11.5 }}>
+                        {idx + 1}
+                      </span>
+                    )}
+                    <span>{st.label}</span>
+                  </div>
+                )
+              })}
+            </div>
+            {jobStatus.status === 'failed' && (
+              <>
+                <div className="notice error" style={{ marginTop: 14, marginBottom: 0 }}>
+                  <AlertTriangle size={14} style={{ flexShrink: 0, marginTop: 2 }} />
+                  <span>{jobStatus.error || jobStatus.message}</span>
+                </div>
+                <button
+                  className="btn btn-primary"
+                  style={{ marginTop: 14 }}
+                  onClick={() => setJobStatus(null)}
+                >
+                  Try another video
+                </button>
+              </>
+            )}
+          </section>
+        ) : (
+          /* -------------------- UPLOAD HOME -------------------- */
+          <section className="upload-shell">
+            <div className="hero">
+              <h1>Squat form feedback you can verify.</h1>
+              <p>
+                Upload a side-view barbell squat video to inspect tracked movement, rulebook
+                citations, and clear next steps.
+              </p>
+            </div>
+
+            <div
+              className={`dropzone ${dragging ? 'dragging' : ''}`}
+              onDragOver={(e) => {
+                e.preventDefault()
+                setDragging(true)
+              }}
+              onDragLeave={() => setDragging(false)}
+              onDrop={(e) => {
+                e.preventDefault()
+                setDragging(false)
+                const file = e.dataTransfer.files?.[0]
+                if (file) startUpload(file)
+              }}
+              onClick={() => fileInputRef.current?.click()}
+            >
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept="video/mp4,video/quicktime,video/webm,.mp4,.mov,.webm,.m4v,.avi,.mkv"
+                style={{ display: 'none' }}
+                onChange={(e) => {
+                  const file = e.target.files?.[0]
+                  if (file) startUpload(file)
+                }}
+              />
+              <Upload size={24} color="var(--ink-secondary)" />
+              <h2>{uploading ? 'Uploading…' : 'Drop a side-view squat video'}</h2>
+              <p>
+                MP4, MOV, WebM, M4V, AVI, MKV · max {health?.max_upload_mb ?? 100} MB · max{' '}
+                {health?.max_video_seconds ?? 90}s · multiple reps supported
+              </p>
+              <button
+                type="button"
+                className="btn btn-primary"
+                disabled={uploading}
+                onClick={(e) => {
+                  e.stopPropagation()
+                  fileInputRef.current?.click()
+                }}
+              >
+                Choose video
+              </button>
+            </div>
+
+            {uploadError && (
+              <div className="notice error" style={{ marginBottom: 0 }}>
+                <AlertTriangle size={14} />
+                <span>{uploadError}</span>
+              </div>
+            )}
+
+            {commonSample && (
+              <>
+                <div className="or-line">or</div>
+                <div className="sample-row">
+                  <span>No video handy?</span>
+                  <button
+                    className="btn btn-sm"
+                    onClick={() => startSample(commonSample.filename)}
+                  >
+                    <Play size={11} fill="currentColor" /> Run common sample
+                  </button>
+                </div>
+              </>
+            )}
+
+            <div className="card tips-card">
+              <div className="tips-col">
+                <h3>Recording requirements</h3>
+                <ul className="tips-list">
+                  <li style={{ display: 'flex', gap: 7 }}>
+                    <Check size={13} color="var(--pass-dot)" style={{ flexShrink: 0, marginTop: 3 }} />
+                    <span>Film directly from the side at hip height.</span>
+                  </li>
+                  <li style={{ display: 'flex', gap: 7 }}>
+                    <Check size={13} color="var(--pass-dot)" style={{ flexShrink: 0, marginTop: 3 }} />
+                    <span>Keep head, hips, knees, and feet inside frame.</span>
+                  </li>
+                  <li style={{ display: 'flex', gap: 7 }}>
+                    <Check size={13} color="var(--pass-dot)" style={{ flexShrink: 0, marginTop: 3 }} />
+                    <span>Use good lighting; avoid objects blocking plates.</span>
+                  </li>
+                </ul>
+              </div>
+              <div className="tips-col">
+                <h3>Side-view limits</h3>
+                <ul className="tips-list">
+                  <li style={{ display: 'flex', gap: 7 }}>
+                    <Check size={13} color="var(--pass-dot)" style={{ flexShrink: 0, marginTop: 3 }} />
+                    <span>
+                      <strong>Can assess:</strong> depth, bar path, back angle, hip drive, bottom
+                      turnaround.
+                    </span>
+                  </li>
+                  <li style={{ display: 'flex', gap: 7 }}>
+                    <Minus size={13} color="var(--warn-dot)" style={{ flexShrink: 0, marginTop: 3 }} />
+                    <span>
+                      <strong>Cannot assess:</strong> stance width, toe-out angle, knees shoved out,
+                      grip/wrists, breath hold.
+                    </span>
+                  </li>
+                </ul>
+              </div>
+            </div>
+          </section>
+        )}
+      </main>
+    </div>
+  )
+}
