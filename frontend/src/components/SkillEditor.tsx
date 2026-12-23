@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react'
 import { ChevronDown, RefreshCw, RotateCcw, Save } from 'lucide-react'
-import { ExpandableRef, ExpandableText } from './ExpandableText'
+import { ExpandableRef } from './ExpandableText'
 import type { SkillPayload } from '../types'
 
 interface Props {
@@ -141,13 +141,10 @@ export const SkillEditor: React.FC<Props> = ({
                 <div className="mono" style={{ fontSize: 11.5, color: 'var(--ink-muted)' }}>
                   <ExpandableRef source={r.source} prefix="Source: " resetKey={r.id} />
                 </div>
-                <div>
-                  <ExpandableText text={r.document_standard} maxChars={200} />
-                </div>
+                <div>{r.document_standard}</div>
                 {r.document_gaps && (
                   <div style={{ fontSize: 12, color: 'var(--ink-muted)' }}>
-                    <strong>Note:</strong>{' '}
-                    <ExpandableText text={r.document_gaps} maxChars={155} />
+                    <strong>Note:</strong> {r.document_gaps}
                   </div>
                 )}
               </div>

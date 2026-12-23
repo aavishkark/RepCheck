@@ -5,14 +5,12 @@ import {
   ChevronLeft,
   ChevronRight,
   Check,
-  CheckCircle2,
   Minus,
   Play,
   RefreshCw,
-  Target,
   Upload,
 } from 'lucide-react'
-import { ExpandableRef, ExpandableText } from './components/ExpandableText'
+import { ExpandableRef } from './components/ExpandableText'
 import { SkillEditor } from './components/SkillEditor'
 import { VideoOverlayPlayer } from './components/VideoOverlayPlayer'
 import type {
@@ -62,8 +60,23 @@ export default function App() {
   const [seekTarget, setSeekTarget] = useState<{ frameIndex: number; nonce: number } | null>(null)
 
   const [busyAction, setBusyAction] = useState(false)
+  const [elapsedSec, setElapsedSec] = useState(0)
   const [toast, setToast] = useState<string | null>(null)
   const fileInputRef = useRef<HTMLInputElement | null>(null)
+  const lastActiveStageRef = useRef<number>(0)
+
+  const jobId = jobStatus?.job_id ?? null
+  const jobState = jobStatus?.status ?? null
+
+  useEffect(() => {
+    if (!jobId || (jobState !== 'queued' && jobState !== 'processing')) return
+    setElapsedSec(0)
+    const start = Date.now()
+    const id = setInterval(() => {
+      setElapsedSec(Math.floor((Date.now() - start) / 1000))
+    }, 1000)
+    return () => clearInterval(id)
+  }, [jobId, jobState])
 
   const showToast = (msg: string) => {
     setToast(msg)
@@ -330,7 +343,19 @@ export default function App() {
   )
 
   const stageKey = jobStatus?.stage === 'vision_check' ? 'measuring' : jobStatus?.stage
-  const activeStageIdx = stageKey ? STAGES.findIndex((s) => s.key === stageKey) : -1
+  const rawStageIdx = stageKey ? STAGES.findIndex((s) => s.key === stageKey) : -1
+  if (rawStageIdx >= 0) lastActiveStageRef.current = rawStageIdx
+  const isJobFailed = jobStatus?.status === 'failed'
+  const activeStageIdx = isJobFailed
+    ? lastActiveStageRef.current
+    : rawStageIdx >= 0
+      ? rawStageIdx
+      : 0
+  const progressPct =
+    jobStatus?.status === 'completed'
+      ? 100
+      : Math.max(8, Math.round(((activeStageIdx + 0.5) / STAGES.length) * 100))
+  const elapsedLabel = `${Math.floor(elapsedSec / 60)}:${String(elapsedSec % 60).padStart(2, '0')}`
   const commonSample = samples.find((s) => s.filename.includes('common')) || samples[0]
 
   return (
@@ -338,8 +363,12 @@ export default function App() {
       <header className="topbar">
         <div className="topbar-inner">
           <div className="brand" onClick={() => setTab('analyze')}>
-            <div className="brand-mark">
-              <Target size={15} strokeWidth={2.4} />
+            <div className="brand-mark" aria-hidden="true">
+              <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
+                <line x1="8" y1="1.75" x2="8" y2="12.25" stroke="currentColor" strokeWidth="1.4" strokeDasharray="1.8 1.6" strokeLinecap="round" opacity="0.72" />
+                <circle cx="8" cy="5.2" r="2.75" fill="currentColor" />
+                <path d="M5.4 13.75H10.6L8 10.95L5.4 13.75Z" fill="currentColor" opacity="0.9" />
+              </svg>
             </div>
             <span>RepCheck</span>
           </div>
@@ -390,10 +419,23 @@ export default function App() {
                   <h2>
                     {repNumbers.length} rep{repNumbers.length === 1 ? '' : 's'} analyzed
                   </h2>
-                  <span className="summary-meta">
-                    {counts.meets} meets · {counts.fails} needs work · {counts.unknown} can&apos;t
-                    assess · video quality: {result.analysis.video_usability}
-                  </span>
+                  <div className="summary-pills">
+                    <span className="meta-chip">
+                      <span className="sdot meets_standard" />
+                      {counts.meets} meets
+                    </span>
+                    <span className="meta-chip">
+                      <span className="sdot does_not_meet_standard" />
+                      {counts.fails} needs work
+                    </span>
+                    <span className="meta-chip">
+                      <span className="sdot cannot_assess" />
+                      {counts.unknown} can&apos;t assess
+                    </span>
+                    <span className="meta-chip muted">
+                      quality: {result.analysis.video_usability}
+                    </span>
+                  </div>
                 </div>
                 <p>{result.report.overall_summary}</p>
                 {result.report.top_priority_cue && (
@@ -426,24 +468,14 @@ export default function App() {
             {(result.analysis.style_warning || result.report.style_context_note) && (
               <div className="notice">
                 <AlertTriangle size={14} style={{ flexShrink: 0, marginTop: 2 }} />
-                <span>
-                  <ExpandableText
-                    text={result.report.style_context_note || result.analysis.style_warning || ''}
-                    maxChars={145}
-                  />
-                </span>
+                <span>{result.report.style_context_note || result.analysis.style_warning}</span>
               </div>
             )}
 
             {result.analysis.usability_issues.length > 0 && (
               <div className="notice">
                 <AlertTriangle size={14} style={{ flexShrink: 0, marginTop: 2 }} />
-                <span>
-                  <ExpandableText
-                    text={result.analysis.usability_issues.join(' ')}
-                    maxChars={145}
-                  />
-                </span>
+                <span>{result.analysis.usability_issues.join(' ')}</span>
               </div>
             )}
 
@@ -571,9 +603,29 @@ export default function App() {
                                 )
                               })}
                               <td className="score-text mono">
-                                {row.assessableCount > 0
-                                  ? `${row.passCount}/${row.assessableCount}`
-                                  : 'N/A'}
+                                {row.assessableCount > 0 ? (
+                                  <span className="score-wrap">
+                                    <span className="score-bar" aria-hidden="true">
+                                      <span
+                                        className="score-bar-fill"
+                                        style={{
+                                          width: `${Math.round((row.passCount / row.assessableCount) * 100)}%`,
+                                          background:
+                                            row.passCount === row.assessableCount
+                                              ? 'var(--pass-dot)'
+                                              : row.passCount === 0
+                                                ? 'var(--fail-dot)'
+                                                : 'var(--ink)',
+                                        }}
+                                      />
+                                    </span>
+                                    <span>
+                                      {row.passCount}/{row.assessableCount}
+                                    </span>
+                                  </span>
+                                ) : (
+                                  'N/A'
+                                )}
                               </td>
                             </tr>
                           )
@@ -710,19 +762,15 @@ export default function App() {
                     )}
 
                     <div className="inspector-body">
-                      <div>
-                        <ExpandableText text={activeFinding.explanation} maxChars={160} />
-                      </div>
+                      <div>{activeFinding.explanation}</div>
                       {activeFinding.actionable_feedback && (
                         <div>
-                          <strong>Feedback:</strong>{' '}
-                          <ExpandableText text={activeFinding.actionable_feedback} maxChars={155} />
+                          <strong>Feedback:</strong> {activeFinding.actionable_feedback}
                         </div>
                       )}
                       {activeFinding.uncertainty && (
                         <div className="inspector-caveat">
-                          <strong>Note:</strong>{' '}
-                          <ExpandableText text={activeFinding.uncertainty} maxChars={130} />
+                          <strong>Note:</strong> {activeFinding.uncertainty}
                         </div>
                       )}
                     </div>
@@ -730,13 +778,13 @@ export default function App() {
                     {repFindings.length > 1 && (
                       <div className="inspector-nav">
                         <button className="btn btn-sm btn-ghost" onClick={() => stepFinding(-1)}>
-                          <ChevronLeft size={14} /> Prev
+                          <ChevronLeft size={14} /> Prev <kbd className="kbd">←</kbd>
                         </button>
                         <span className="mono" style={{ fontSize: 11.5, color: 'var(--ink-muted)' }}>
                           {activeIndex >= 0 ? activeIndex + 1 : 1} / {repFindings.length}
                         </span>
                         <button className="btn btn-sm btn-ghost" onClick={() => stepFinding(1)}>
-                          Next <ChevronRight size={14} />
+                          <kbd className="kbd">→</kbd> Next <ChevronRight size={14} />
                         </button>
                       </div>
                     )}
@@ -748,59 +796,89 @@ export default function App() {
         ) : jobStatus && jobStatus.status !== 'completed' ? (
           /* -------------------- PROCESSING -------------------- */
           <section className="card processing-card fade-in">
-            <h2>{jobStatus.status === 'failed' ? 'Analysis failed' : 'Analyzing video…'}</h2>
-            <p style={{ margin: 0, color: 'var(--ink-secondary)', fontSize: 13 }}>
-              {jobStatus.message}
-            </p>
-            {jobStatus.status !== 'failed' && (
+            <div className="proc-head">
+              <div>
+                <h2>{isJobFailed ? 'Analysis failed' : 'Analyzing your squat'}</h2>
+                <p>
+                  {isJobFailed
+                    ? `Stopped at step ${activeStageIdx + 1} of ${STAGES.length}`
+                    : `Step ${Math.min(activeStageIdx + 1, STAGES.length)} of ${STAGES.length}`}
+                </p>
+              </div>
+              {!isJobFailed && (
+                <span className="proc-timer mono" aria-label="Elapsed time">
+                  {elapsedLabel}
+                </span>
+              )}
+            </div>
+
+            {!isJobFailed && (
               <div className="progress-track">
-                <div
-                  className="progress-fill"
-                  style={{
-                    width: `${Math.max(8, Math.round(((activeStageIdx + 0.5) / STAGES.length) * 100))}%`,
-                  }}
-                />
+                <div className="progress-fill" style={{ width: `${progressPct}%` }} />
               </div>
             )}
-            <div className="stage-list">
+
+            <ol className="timeline">
               {STAGES.map((st, idx) => {
                 const isDone =
-                  jobStatus.status === 'completed' ||
-                  (activeStageIdx > idx && jobStatus.status !== 'failed')
-                const isActive = st.key === stageKey && jobStatus.status !== 'failed'
+                  jobStatus.status === 'completed' || (activeStageIdx > idx && !isJobFailed)
+                const isActive = !isJobFailed && idx === activeStageIdx && rawStageIdx >= 0
+                const isFailed = isJobFailed && idx === activeStageIdx
+                const isQueued = !isDone && !isActive && !isFailed
+                const lineDone = activeStageIdx > idx && !isJobFailed
+                const stateCls = isDone
+                  ? 'done'
+                  : isFailed
+                    ? 'failed'
+                    : isActive
+                      ? 'active'
+                      : 'pending'
                 return (
-                  <div
-                    key={st.key}
-                    className={`stage-row ${isDone ? 'done' : ''} ${isActive ? 'active' : ''}`}
-                  >
-                    {isDone ? (
-                      <CheckCircle2 size={14} />
-                    ) : isActive ? (
-                      <span className="spinner" />
-                    ) : (
-                      <span style={{ width: 14, textAlign: 'center', fontSize: 11.5 }}>
-                        {idx + 1}
+                  <li key={st.key} className={`tl-item ${stateCls}`}>
+                    <div className="tl-track" aria-hidden="true">
+                      <span className="tl-node">
+                        {isDone ? (
+                          <Check size={12} strokeWidth={2.8} />
+                        ) : isFailed ? (
+                          <AlertTriangle size={11} strokeWidth={2.4} />
+                        ) : isActive ? (
+                          <span className="tl-dot-pulse" />
+                        ) : (
+                          <span className="tl-index mono">{idx + 1}</span>
+                        )}
                       </span>
-                    )}
-                    <span>{st.label}</span>
-                  </div>
+                      {idx < STAGES.length - 1 && (
+                        <span className={`tl-line ${lineDone ? 'filled' : ''}`} />
+                      )}
+                    </div>
+                    <div className="tl-content">
+                      <div className="tl-label">{st.label}</div>
+                      {isActive && jobStatus.message && (
+                        <div className="tl-sub">{jobStatus.message}</div>
+                      )}
+                      {isFailed && (
+                        <div className="tl-sub error">
+                          {jobStatus.error || jobStatus.message}
+                        </div>
+                      )}
+                      {isQueued && idx === 0 && rawStageIdx < 0 && (
+                        <div className="tl-sub">{jobStatus.message}</div>
+                      )}
+                    </div>
+                    <div className="tl-state">
+                      {isDone ? 'Done' : isActive ? 'Running' : isFailed ? 'Error' : ''}
+                    </div>
+                  </li>
                 )
               })}
-            </div>
-            {jobStatus.status === 'failed' && (
-              <>
-                <div className="notice error" style={{ marginTop: 14, marginBottom: 0 }}>
-                  <AlertTriangle size={14} style={{ flexShrink: 0, marginTop: 2 }} />
-                  <span>{jobStatus.error || jobStatus.message}</span>
-                </div>
-                <button
-                  className="btn btn-primary"
-                  style={{ marginTop: 14 }}
-                  onClick={() => setJobStatus(null)}
-                >
+            </ol>
+
+            {isJobFailed && (
+              <div className="proc-actions">
+                <button className="btn btn-primary" onClick={() => setJobStatus(null)}>
                   Try another video
                 </button>
-              </>
+              </div>
             )}
           </section>
         ) : (
@@ -839,6 +917,10 @@ export default function App() {
                   if (file) startUpload(file)
                 }}
               />
+              <span className="vf-corner tl" aria-hidden="true" />
+              <span className="vf-corner tr" aria-hidden="true" />
+              <span className="vf-corner bl" aria-hidden="true" />
+              <span className="vf-corner br" aria-hidden="true" />
               <div className="dropzone-icon">
                 <Upload size={22} strokeWidth={1.9} />
               </div>
