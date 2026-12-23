@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react'
 import { ChevronDown, RefreshCw, RotateCcw, Save } from 'lucide-react'
+import { ExpandableRef, ExpandableText } from './ExpandableText'
 import type { SkillPayload } from '../types'
 
 interface Props {
@@ -51,6 +52,10 @@ export const SkillEditor: React.FC<Props> = ({
           <p>
             Ref pp. 1–35 from <span className="mono">Document_for_skill.pdf</span> ·{' '}
             {skill.active_rule_count} active criteria
+          </p>
+          <p style={{ marginTop: 4, fontSize: 12, color: 'var(--ink-muted)' }}>
+            Returns <strong>Cannot assess</strong> whenever the document or video lacks enough
+            evidence; internal tracking heuristics are kept separate from PDF rules.
           </p>
         </div>
         <div style={{ display: 'flex', gap: 8 }}>
@@ -133,10 +138,16 @@ export const SkillEditor: React.FC<Props> = ({
                 </div>
               </summary>
               <div className="rule-acc-body">
-                <div>{r.document_standard}</div>
+                <div className="mono" style={{ fontSize: 11.5, color: 'var(--ink-muted)' }}>
+                  <ExpandableRef source={r.source} prefix="Source: " resetKey={r.id} />
+                </div>
+                <div>
+                  <ExpandableText text={r.document_standard} maxChars={200} />
+                </div>
                 {r.document_gaps && (
                   <div style={{ fontSize: 12, color: 'var(--ink-muted)' }}>
-                    <strong>Note:</strong> {r.document_gaps}
+                    <strong>Note:</strong>{' '}
+                    <ExpandableText text={r.document_gaps} maxChars={155} />
                   </div>
                 )}
               </div>

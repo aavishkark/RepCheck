@@ -12,6 +12,7 @@ import {
   Target,
   Upload,
 } from 'lucide-react'
+import { ExpandableRef, ExpandableText } from './components/ExpandableText'
 import { SkillEditor } from './components/SkillEditor'
 import { VideoOverlayPlayer } from './components/VideoOverlayPlayer'
 import type {
@@ -37,13 +38,6 @@ function verdictLabel(v: string): string {
   if (v === 'does_not_meet_standard') return 'Does not meet'
   if (v === 'removed_or_inactive') return 'Inactive'
   return 'Cannot assess'
-}
-
-function shortRef(src: string): string {
-  if (!src) return ''
-  const parts = src.split(';').map((s) => s.trim())
-  const first = parts[0].replace(/\s*\([^)]*\)/g, '').trim()
-  return parts.length > 1 ? `${first} +${parts.length - 1}` : first
 }
 
 function findingKey(f: Finding): string {
@@ -379,7 +373,7 @@ export default function App() {
           />
         ) : result ? (
           /* -------------------- RESULTS (Single-Screen Matrix + Inspector) -------------------- */
-          <div>
+          <div className="fade-in">
             {health && !health.groq_configured && (
               <div className="notice">
                 <AlertTriangle size={14} style={{ flexShrink: 0, marginTop: 2 }} />
@@ -432,14 +426,24 @@ export default function App() {
             {(result.analysis.style_warning || result.report.style_context_note) && (
               <div className="notice">
                 <AlertTriangle size={14} style={{ flexShrink: 0, marginTop: 2 }} />
-                <span>{result.report.style_context_note || result.analysis.style_warning}</span>
+                <span>
+                  <ExpandableText
+                    text={result.report.style_context_note || result.analysis.style_warning || ''}
+                    maxChars={145}
+                  />
+                </span>
               </div>
             )}
 
             {result.analysis.usability_issues.length > 0 && (
               <div className="notice">
                 <AlertTriangle size={14} style={{ flexShrink: 0, marginTop: 2 }} />
-                <span>{result.analysis.usability_issues.join(' ')}</span>
+                <span>
+                  <ExpandableText
+                    text={result.analysis.usability_issues.join(' ')}
+                    maxChars={145}
+                  />
+                </span>
               </div>
             )}
 
@@ -631,13 +635,22 @@ export default function App() {
                     ) : (
                       setFindings.map((f) => (
                         <div key={f.criterion_id} className="limits-row">
-                          <div style={{ display: 'flex', justifyContent: 'space-between', gap: 10 }}>
+                          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
                             <strong>{f.criterion_name}</strong>
-                            <span className="mono" style={{ fontSize: 11.5, color: 'var(--ink-muted)' }}>
-                              {shortRef(f.source_ref)}
+                            <span className={`status-inline ${f.verdict}`}>
+                              <span className={`sdot ${f.verdict}`} />
+                              {verdictLabel(f.verdict)}
                             </span>
                           </div>
+                          <div className="mono" style={{ fontSize: 11.5, color: 'var(--ink-muted)', marginTop: 2 }}>
+                            {f.source_ref}
+                          </div>
                           <p>{f.explanation}</p>
+                          {f.actionable_feedback && (
+                            <p style={{ color: 'var(--ink)' }}>
+                              <strong>Feedback:</strong> {f.actionable_feedback}
+                            </p>
+                          )}
                         </div>
                       ))
                     )}
@@ -658,8 +671,11 @@ export default function App() {
                           </span>
                         </div>
                         <div className="inspector-sub">
-                          <span className="mono" title={activeFinding.source_ref}>
-                            {shortRef(activeFinding.source_ref)}
+                          <span className="mono">
+                            <ExpandableRef
+                              source={activeFinding.source_ref}
+                              resetKey={findingKey(activeFinding)}
+                            />
                           </span>
                           {activeFinding.frame_index !== null &&
                             activeFinding.timestamp_sec !== null && (
@@ -694,15 +710,19 @@ export default function App() {
                     )}
 
                     <div className="inspector-body">
-                      <div>{activeFinding.explanation}</div>
+                      <div>
+                        <ExpandableText text={activeFinding.explanation} maxChars={160} />
+                      </div>
                       {activeFinding.actionable_feedback && (
                         <div>
-                          <strong>Feedback:</strong> {activeFinding.actionable_feedback}
+                          <strong>Feedback:</strong>{' '}
+                          <ExpandableText text={activeFinding.actionable_feedback} maxChars={155} />
                         </div>
                       )}
                       {activeFinding.uncertainty && (
                         <div className="inspector-caveat">
-                          <strong>Note:</strong> {activeFinding.uncertainty}
+                          <strong>Note:</strong>{' '}
+                          <ExpandableText text={activeFinding.uncertainty} maxChars={130} />
                         </div>
                       )}
                     </div>
@@ -727,7 +747,7 @@ export default function App() {
           </div>
         ) : jobStatus && jobStatus.status !== 'completed' ? (
           /* -------------------- PROCESSING -------------------- */
-          <section className="card processing-card">
+          <section className="card processing-card fade-in">
             <h2>{jobStatus.status === 'failed' ? 'Analysis failed' : 'Analyzing video…'}</h2>
             <p style={{ margin: 0, color: 'var(--ink-secondary)', fontSize: 13 }}>
               {jobStatus.message}
@@ -785,7 +805,7 @@ export default function App() {
           </section>
         ) : (
           /* -------------------- UPLOAD HOME -------------------- */
-          <section className="upload-shell">
+          <section className="upload-shell fade-in">
             <div className="hero">
               <h1>Squat form feedback you can verify.</h1>
               <p>
@@ -819,7 +839,9 @@ export default function App() {
                   if (file) startUpload(file)
                 }}
               />
-              <Upload size={24} color="var(--ink-secondary)" />
+              <div className="dropzone-icon">
+                <Upload size={22} strokeWidth={1.9} />
+              </div>
               <h2>{uploading ? 'Uploading…' : 'Drop a side-view squat video'}</h2>
               <p>
                 MP4, MOV, WebM, M4V, AVI, MKV · max {health?.max_upload_mb ?? 100} MB · max{' '}
