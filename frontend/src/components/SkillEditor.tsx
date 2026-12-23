@@ -11,11 +11,11 @@ interface Props {
   busy: boolean
 }
 
-function sideViewLabel(status: string): string {
-  if (status === 'assessable') return 'Side view'
-  if (status === 'partial') return 'Partial'
-  if (status === 'requires_context') return 'If visible'
-  return 'Not side view'
+function sideViewMeta(status: string): { label: string; tone: 'yes' | 'partial' | 'no' } {
+  if (status === 'assessable') return { label: 'Side view', tone: 'yes' }
+  if (status === 'partial') return { label: 'Partial', tone: 'partial' }
+  if (status === 'requires_context') return { label: 'If visible', tone: 'partial' }
+  return { label: 'Not side view', tone: 'no' }
 }
 
 export const SkillEditor: React.FC<Props> = ({
@@ -28,6 +28,7 @@ export const SkillEditor: React.FC<Props> = ({
   const [editing, setEditing] = useState(false)
   const [draft, setDraft] = useState('')
   const [dirty, setDirty] = useState(false)
+  const [openIds, setOpenIds] = useState<Set<string>>(() => new Set())
 
   useEffect(() => {
     if (skill) {
@@ -35,6 +36,15 @@ export const SkillEditor: React.FC<Props> = ({
       setDirty(false)
     }
   }, [skill])
+
+  const toggleRule = (id: string) => {
+    setOpenIds((prev) => {
+      const next = new Set(prev)
+      if (next.has(id)) next.delete(id)
+      else next.add(id)
+      return next
+    })
+  }
 
   if (!skill) {
     return (
@@ -45,7 +55,7 @@ export const SkillEditor: React.FC<Props> = ({
   }
 
   return (
-    <div className="skill-shell">
+    <div className="skill-shell fade-in">
       <div className="card skill-head">
         <div>
           <h2>Low-Bar Squat Rulebook</h2>
@@ -107,49 +117,68 @@ export const SkillEditor: React.FC<Props> = ({
         </div>
       ) : (
         <div className="card rule-accordion">
-          {skill.rules.map((r) => (
-            <details key={r.id} className={`rule-acc-item ${r.active ? '' : 'inactive'}`}>
-              <summary>
-                <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-                  <span
-                    className={`sdot ${
-                      r.side_view_status === 'assessable'
-                        ? 'meets_standard'
-                        : 'cannot_assess'
-                    }`}
-                  />
-                  <span style={{ fontWeight: 550 }}>{r.name}</span>
-                  <span className="mono" style={{ fontSize: 11.5, color: 'var(--ink-muted)' }}>
-                    {r.source.split(';')[0].replace(/\s*\([^)]*\)/g, '').trim()}
-                  </span>
-                </div>
-                <div
-                  style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    gap: 8,
-                    fontSize: 12,
-                    color: 'var(--ink-muted)',
-                    whiteSpace: 'nowrap',
-                  }}
+          {skill.rules.map((r) => {
+            const isOpen = openIds.has(r.id)
+            const meta = sideViewMeta(r.side_view_status)
+            return (
+              <div
+                key={r.id}
+                className={`acc-item ${isOpen ? 'open' : ''} ${r.active ? '' : 'inactive'}`}
+              >
+                <button
+                  type="button"
+                  className="acc-trigger"
+                  aria-expanded={isOpen}
+                  onClick={() => toggleRule(r.id)}
                 >
-                  <span>{r.active ? sideViewLabel(r.side_view_status) : 'Inactive'}</span>
-                  <ChevronDown size={14} />
-                </div>
-              </summary>
-              <div className="rule-acc-body">
-                <div className="mono" style={{ fontSize: 11.5, color: 'var(--ink-muted)' }}>
-                  <ExpandableRef source={r.source} prefix="Source: " resetKey={r.id} />
-                </div>
-                <div>{r.document_standard}</div>
-                {r.document_gaps && (
-                  <div style={{ fontSize: 12, color: 'var(--ink-muted)' }}>
-                    <strong>Note:</strong> {r.document_gaps}
+                  <span className="acc-trigger-left">
+                    <span
+                      className={`sdot ${
+                        r.side_view_status === 'assessable'
+                          ? 'meets_standard'
+                          : 'cannot_assess'
+                      }`}
+                    />
+                    <span className="acc-title">{r.name}</span>
+                    <span className="acc-ref mono">
+                      {r.source.split(';')[0].replace(/\s*\([^)]*\)/g, '').trim()}
+                    </span>
+                  </span>
+                  <span className="acc-trigger-right">
+                    <span className={`sv-pill ${r.active ? meta.tone : 'partial'}`}>
+                      {r.active ? meta.label : 'Inactive'}
+                    </span>
+                    <span className="acc-chevron" aria-hidden="true">
+                      <ChevronDown size={14} />
+                    </span>
+                  </span>
+                </button>
+
+                <div className="acc-collapse" aria-hidden={!isOpen}>
+                  <div className="acc-inner">
+                    <div className="acc-body">
+                      <div className="acc-field">
+                        <span className="micro-label">Source</span>
+                        <span className="mono" style={{ fontSize: 11.5, color: 'var(--ink-secondary)' }}>
+                          <ExpandableRef source={r.source} resetKey={r.id} />
+                        </span>
+                      </div>
+                      <div className="acc-field">
+                        <span className="micro-label">Standard</span>
+                        <span className="acc-copy">{r.document_standard}</span>
+                      </div>
+                      {r.document_gaps && (
+                        <div className="acc-note">
+                          <span className="micro-label">Limit / note</span>
+                          <span>{r.document_gaps}</span>
+                        </div>
+                      )}
+                    </div>
                   </div>
-                )}
+                </div>
               </div>
-            </details>
-          ))}
+            )
+          })}
         </div>
       )}
     </div>

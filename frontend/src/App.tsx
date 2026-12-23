@@ -2,9 +2,11 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   AlertTriangle,
   ArrowRight,
+  BookOpen,
   ChevronLeft,
   ChevronRight,
   Check,
+  Film,
   Minus,
   Play,
   RefreshCw,
@@ -372,18 +374,18 @@ export default function App() {
             </div>
             <span>RepCheck</span>
           </div>
-          <nav className="segmented">
+          <nav className="segmented top-nav">
             <button
               className={`seg-btn ${tab === 'analyze' ? 'active' : ''}`}
               onClick={() => setTab('analyze')}
             >
-              Analyze
+              <Film size={13} /> Analyze
             </button>
             <button
               className={`seg-btn ${tab === 'skill' ? 'active' : ''}`}
               onClick={() => setTab('skill')}
             >
-              Rulebook
+              <BookOpen size={13} /> Rulebook
             </button>
           </nav>
         </div>
@@ -511,26 +513,33 @@ export default function App() {
               </div>
 
               <div className="review-col">
-                {/* View mode switcher */}
+                {/* View mode underline tabs */}
                 <div className="review-toolbar">
-                  <div className="segmented">
+                  <div className="underline-tabs" role="tablist">
                     <button
-                      className={`seg-btn ${viewMode === 'matrix' ? 'active' : ''}`}
+                      role="tab"
+                      aria-selected={viewMode === 'matrix'}
+                      className={`utab ${viewMode === 'matrix' ? 'active' : ''}`}
                       onClick={() => setViewMode('matrix')}
                     >
                       Overview
                     </button>
                     <button
-                      className={`seg-btn ${viewMode === 'rep' ? 'active' : ''}`}
+                      role="tab"
+                      aria-selected={viewMode === 'rep'}
+                      className={`utab ${viewMode === 'rep' ? 'active' : ''}`}
                       onClick={() => setViewMode('rep')}
                     >
                       By rep
                     </button>
                     <button
-                      className={`seg-btn ${viewMode === 'limits' ? 'active' : ''}`}
+                      role="tab"
+                      aria-selected={viewMode === 'limits'}
+                      className={`utab ${viewMode === 'limits' ? 'active' : ''}`}
                       onClick={() => setViewMode('limits')}
                     >
-                      Side-view limits ({setFindings.length})
+                      Side-view limits
+                      <span className="utab-count mono">{setFindings.length}</span>
                     </button>
                   </div>
 
@@ -638,20 +647,22 @@ export default function App() {
                 {/* BY REP: Compact single-line list for ONE rep */}
                 {viewMode === 'rep' && (
                   <div>
-                    <div className="rep-picker">
-                      {repNumbers.map((rn) => (
-                        <button
-                          key={rn}
-                          className={`btn btn-sm ${selectedRep === rn ? 'btn-primary' : ''}`}
-                          onClick={() => {
-                            setSelectedRep(rn)
-                            const first = repFindings.find((f) => f.rep_number === rn)
-                            if (first) selectFinding(first)
-                          }}
-                        >
-                          Rep {rn}
-                        </button>
-                      ))}
+                    <div className="rep-strip-wrap">
+                      <div className="segmented rep-segmented">
+                        {repNumbers.map((rn) => (
+                          <button
+                            key={rn}
+                            className={`seg-btn ${selectedRep === rn ? 'active' : ''}`}
+                            onClick={() => {
+                              setSelectedRep(rn)
+                              const first = repFindings.find((f) => f.rep_number === rn)
+                              if (first) selectFinding(first)
+                            }}
+                          >
+                            Rep {rn}
+                          </button>
+                        ))}
+                      </div>
                     </div>
                     <div className="card row-list">
                       {currentRepList.map((f) => {
@@ -711,66 +722,76 @@ export default function App() {
 
                 {/* SINGLE FOCUSED INSPECTOR (zero scroll fatigue!) */}
                 {viewMode !== 'limits' && activeFinding && (
-                  <article className="card inspector">
+                  <article key={findingKey(activeFinding)} className="card inspector card-swap">
                     <div className="inspector-head">
-                      <div>
-                        <div className="inspector-title">
-                          <span>
-                            {activeFinding.rep_number !== null
-                              ? `Rep ${activeFinding.rep_number} · `
-                              : ''}
-                            {activeFinding.criterion_name}
+                      <div className="inspector-heading">
+                        {activeFinding.rep_number !== null && (
+                          <span className="inspector-eyebrow mono">
+                            Rep {activeFinding.rep_number}
                           </span>
+                        )}
+                        <div className="inspector-title">{activeFinding.criterion_name}</div>
+                      </div>
+                      <div className="inspector-badges">
+                        {activeFinding.frame_index !== null &&
+                          activeFinding.timestamp_sec !== null && (
+                            <button
+                              type="button"
+                              className="frame-pill mono"
+                              onClick={() =>
+                                setSeekTarget({
+                                  frameIndex: activeFinding.frame_index!,
+                                  nonce: Date.now(),
+                                })
+                              }
+                            >
+                              <Play size={9} fill="currentColor" />
+                              {activeFinding.timestamp_sec.toFixed(2)}s · F
+                              {activeFinding.frame_index}
+                            </button>
+                          )}
+                        <span className={`status-inline ${activeFinding.verdict}`}>
+                          <span className={`sdot ${activeFinding.verdict}`} />
+                          {verdictLabel(activeFinding.verdict)}
+                        </span>
+                      </div>
+                    </div>
+
+                    <div className="inspector-facts">
+                      {activeFinding.measurement && (
+                        <div className="fact-row">
+                          <span className="micro-label">Measurement</span>
+                          <span className="fact-value mono">{activeFinding.measurement}</span>
                         </div>
-                        <div className="inspector-sub">
-                          <span className="mono">
+                      )}
+                      {activeFinding.source_ref && (
+                        <div className="fact-row">
+                          <span className="micro-label">Source</span>
+                          <span className="fact-value mono muted">
                             <ExpandableRef
                               source={activeFinding.source_ref}
                               resetKey={findingKey(activeFinding)}
                             />
                           </span>
-                          {activeFinding.frame_index !== null &&
-                            activeFinding.timestamp_sec !== null && (
-                              <button
-                                className="link-btn mono"
-                                onClick={() =>
-                                  setSeekTarget({
-                                    frameIndex: activeFinding.frame_index!,
-                                    nonce: Date.now(),
-                                  })
-                                }
-                              >
-                                {activeFinding.timestamp_sec.toFixed(2)}s · F
-                                {activeFinding.frame_index}
-                              </button>
-                            )}
                         </div>
-                      </div>
-                      <span className={`status-inline ${activeFinding.verdict}`}>
-                        <span className={`sdot ${activeFinding.verdict}`} />
-                        {verdictLabel(activeFinding.verdict)}
-                      </span>
+                      )}
                     </div>
 
-                    {activeFinding.measurement && (
-                      <div className="inspector-metric">
-                        <span style={{ color: 'var(--ink-muted)' }}>Measurement</span>
-                        <span className="mono" style={{ color: 'var(--ink)' }}>
-                          {activeFinding.measurement}
-                        </span>
-                      </div>
-                    )}
-
                     <div className="inspector-body">
-                      <div>{activeFinding.explanation}</div>
+                      <div className="inspector-section">
+                        <span className="micro-label">Assessment</span>
+                        <p>{activeFinding.explanation}</p>
+                      </div>
                       {activeFinding.actionable_feedback && (
-                        <div>
-                          <strong>Feedback:</strong> {activeFinding.actionable_feedback}
+                        <div className="inspector-feedback">
+                          <span className="micro-label">Feedback</span>
+                          <p>{activeFinding.actionable_feedback}</p>
                         </div>
                       )}
                       {activeFinding.uncertainty && (
                         <div className="inspector-caveat">
-                          <strong>Note:</strong> {activeFinding.uncertainty}
+                          <span className="micro-label">Note</span>
+                          <span>{activeFinding.uncertainty}</span>
                         </div>
                       )}
                     </div>
@@ -780,9 +801,19 @@ export default function App() {
                         <button className="btn btn-sm btn-ghost" onClick={() => stepFinding(-1)}>
                           <ChevronLeft size={14} /> Prev <kbd className="kbd">←</kbd>
                         </button>
-                        <span className="mono" style={{ fontSize: 11.5, color: 'var(--ink-muted)' }}>
-                          {activeIndex >= 0 ? activeIndex + 1 : 1} / {repFindings.length}
-                        </span>
+                        <div className="step-meter">
+                          <span className="mono">
+                            {activeIndex >= 0 ? activeIndex + 1 : 1} / {repFindings.length}
+                          </span>
+                          <span className="step-bar" aria-hidden="true">
+                            <span
+                              className="step-bar-fill"
+                              style={{
+                                width: `${Math.round((((activeIndex >= 0 ? activeIndex : 0) + 1) / repFindings.length) * 100)}%`,
+                              }}
+                            />
+                          </span>
+                        </div>
                         <button className="btn btn-sm btn-ghost" onClick={() => stepFinding(1)}>
                           <kbd className="kbd">→</kbd> Next <ChevronRight size={14} />
                         </button>
